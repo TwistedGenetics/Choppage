@@ -1,5 +1,7 @@
 # CHOPPAGE for MPC
 
+**0.17.5:** ECHO glides to a new tempo instead of clicking; a slice never picks up the next slice's sound.
+
 **0.17.4:** the engine also publishes each break's tempo for the audio thread (the desktop plugin's fix; the MPC didn't have the race). Nothing else changes.
 
 **0.17.3:** a block with more than 1024 MIDI messages keeps every note-off (a note-on gives way), so no pad or note is left hanging; STUTTER / ROLL repeats keep exact time.

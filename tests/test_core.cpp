@@ -15,6 +15,7 @@
 #include "choppage/Generator.h"
 #include "choppage/Params.h"
 #include "choppage/Session.h"
+#include "choppage/SoundChain.h"
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -1016,6 +1017,54 @@ static void concurrencyTests()
     check (r.s.selectedBpm() == 0.0, "an empty break's tempo reads 0");
 }
 
+// (0.17.5) the ECHO's tempo change glides instead of clicking (PR-DSP-034)
+static void echoGlideTests()
+{
+    std::cout << "\n== audit: ECHO time changes without a click\n";
+    SoundChain sc; sc.prepare (44100.0, 512);
+    SoundChain::Settings st; st.character = 0; st.echoMix = 0.6f; st.echoFb = 0.5f; st.echoSamples = 11025.0;
+    std::vector<float> l (512), r (512);
+    double ph = 0.0, p1 = 0.0, p2 = 0.0, steady = 0.0, around = 0.0;
+    for (int b = 0; b < 400; ++b)
+    {
+        if (b == 200) st.echoSamples = 8001.5;            // a new tempo
+        for (int i = 0; i < 512; ++i) { l[(size_t) i] = r[(size_t) i] = 0.3f * (float) std::sin (ph); ph += 2.0 * 3.14159265358979 * 220.0 / 44100.0; }
+        sc.process (l.data(), r.data(), 512, st);
+        for (int i = 0; i < 512; ++i)
+        {
+            // (the second difference: tiny for the sines and their glide, the size of the jump at a click)
+            const double y = l[(size_t) i], dlt = std::abs (y - 2.0 * p1 + p2); p2 = p1; p1 = y;
+            if (b >= 150 && b < 200) steady = std::max (steady, dlt);
+            if (b >= 200 && b < 210) around = std::max (around, dlt);
+        }
+    }
+    std::cout << "  largest second difference: " << steady << " steady, " << around << " as the time changes\n";
+    check (around < steady * 3.0, "no click when the echo time changes (the read glides)");
+}
+
+// (0.17.5) a slice plays only its own samples: the next slice is loud, it mustn't leak in (PR-DSP-042)
+static void sliceIsolationTests()
+{
+    std::cout << "\n== audit: a slice reads only its own samples\n";
+    auto smp = std::make_shared<SampleData>();
+    smp->channels = 1; smp->numSamples = 6000; smp->ch[0].assign (6000, 0.0f);
+    for (int i = 0; i < 6000; ++i) smp->ch[0][(size_t) i] = i < 2000 ? 0.1f * (float) std::sin (i * 0.05) : 10.0f;   // (the next slice: 10)
+    auto c = std::make_shared<SlotContent>(); c->buffer = smp;
+    float worst = 0.0f;
+    for (int mode = 0; mode < 3; ++mode)
+    {
+        SliceVoice v; v.prepare (44100.0);
+        SliceVoice::Start st; st.content = c; st.region = { 0, 2000 }; st.fadeSamples = 1;
+        st.rate = mode == 0 ? 1.37 : 0.83; st.stretch = mode == 0 ? 1.0 : mode == 1 ? 1.6 : 0.6;
+        v.start (st);
+        std::vector<float> out (20000, 0.0f); float* o[1] = { out.data() };
+        for (int k = 0; k < 20000 && v.isActive(); ++k) v.render (o, 1, k, 1);
+        for (float x : out) worst = std::max (worst, std::abs (x));
+    }
+    std::cout << "  the loudest sample out of a 0.1 slice beside a 10.0 one (plain, stretched x1.6, x0.6): " << worst << "\n";
+    check (worst < 0.2f, "no leak from the next slice");
+}
+
 int main()
 {
     wavVariantTests();
@@ -1034,6 +1083,8 @@ int main()
     snapTests();
     auditTests();
     concurrencyTests();
+    echoGlideTests();
+    sliceIsolationTests();
     std::cout << "\n" << (checks - failures) << " / " << checks << " checks passed" << std::endl;
     return failures == 0 ? 0 : 1;
 }

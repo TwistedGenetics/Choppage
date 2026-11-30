@@ -22,6 +22,8 @@ Every green build of `main` becomes a **Release** with `CHOPPAGE-macOS.zip`. Unz
 | E2 – G3 | Pad bank B | Slices 1–16 of the playing break |
 | G#3 – B4 | Pad bank C | Pattern memories 1–16 |
 
+**0.17.5 (sound):** changing the tempo while ECHO rings no longer clicks - the echo time glides to the new tempo, like tape; and a slice plays only its own samples (the sample after its end, and a stretched slice's grains running past it, used to pick up the next slice - loud if the next one is). Desktop and MPC. Nothing else changes.
+
 **0.17.4 (reliability):** the desktop plugin no longer reads a break's data on the audio thread while the window replaces it (changing a break's tempo, slices or badges, or loading one, as it plays): it reads the tempo the engine was handed instead. A race ThreadSanitizer found; there was a small chance of a crash. The core tests now run the audio and message threads together (`CHOP_TSAN=ON` builds them under ThreadSanitizer). Nothing else changes.
 
 **0.17.3 (reliability):** a block crowded with MIDI (more than 1024 messages at once, desktop and MPC) now keeps every note-off and all-notes-off - a note-on gives way instead - so a pad or note can't be left hanging; and STUTTER / ROLL repeats keep exact time (the part of a step past each repeat's end carries into the next, instead of each repeat running up to a sample long). Nothing else changes.
