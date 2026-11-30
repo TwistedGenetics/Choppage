@@ -8,7 +8,7 @@
 # =============================================================================
 cmake_minimum_required(VERSION 3.22)
 
-project(Choppage VERSION 0.17.3 LANGUAGES C CXX)
+project(Choppage VERSION 0.17.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,6 +23,11 @@ option(CHOP_BUILD_DESKTOP     "Build the desktop plugin (needs JUCE)"           
 option(CHOP_BUILD_TESTS       "Build the tests"                                       ON)
 option(CHOP_COPY_AFTER_BUILD  "Copy plugins into ~/Library/Audio/Plug-Ins after build" OFF)
 option(CHOP_MINIMAL_LINUX_DEPS "Linux only: disable optional X11/ALSA features"      OFF)
+option(CHOP_TSAN              "Build with ThreadSanitizer (the core and its tests)"   OFF)
+if(CHOP_TSAN)
+    add_compile_options(-fsanitize=thread -g -O1)
+    add_link_options(-fsanitize=thread)
+endif()
 set(CHOP_JUCE_PATH "" CACHE PATH "Path to a local JUCE checkout (leave empty to download JUCE)")
 
 add_subdirectory(choppage-core)

@@ -7,6 +7,8 @@
       WAV / AIFF in and out · break browser · Akaize render · bounce
 */
 #include <thread>
+#include <atomic>
+#include <chrono>
 #include "choppage/Analysis.h"
 #include "choppage/AudioFile.h"
 #include "choppage/DemoBreak.h"
@@ -966,6 +968,54 @@ static void auditTests()
     }
 }
 
+// (0.17.4) the audio thread and the message thread at once, as a host runs them: the audio thread plays and reads the
+// selected break's tempo; the message thread changes tempos, slices and selection and installs loads. Meant for
+// ThreadSanitizer (CHOP_TSAN=ON): any shared state the audio thread touches without the engine's hand-over is a race
+static void concurrencyTests()
+{
+    std::cout << "\n== audit: the audio and message threads at once (run under TSan)\n";
+    Rig r;
+    r.s.loadDemo (0); r.s.loadDemo (1); r.s.waitUntilIdle(); r.s.poll();
+    std::atomic<bool> stop { false };
+    std::atomic<long> blocks { 0 };
+    std::atomic<double> lastBpm { 0.0 };
+    auto settings = settingsFromParams (r.plain.data());
+    std::thread audio ([&]
+    {
+        std::vector<float> l (512), rr (512);
+        Engine::Host h = r.host;
+        h.hasInfo = false;   // (no host tempo: the break's own, as the desktop plugin then reads it)
+        MidiMsg key = MidiMsg::noteOn (kFirstBreakNote, 100);
+        while (! stop.load())
+        {
+            const double bpm = r.s.selectedBpm();
+            lastBpm = bpm;
+            r.s.process (l.data(), rr.data(), 512, blocks.load() == 0 ? &key : nullptr, blocks.load() == 0 ? 1 : 0, h, settings);
+            ++blocks;
+        }
+    });
+    long edits = 0;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds (800);
+    while (edits < 200 && (edits < 40 || std::chrono::steady_clock::now() < end))
+    {
+        r.s.setBreakBpm (edits % 2, 150.0 + (double) (edits % 40));
+        r.s.selectSlot ((int) (edits % 2));
+        if (edits == 5) r.s.loadDemo (2);   // (an analysis: slow, and slower still under TSan)
+        std::this_thread::sleep_for (std::chrono::milliseconds (2));
+        r.s.poll();
+        ++edits;
+    }
+    stop = true; audio.join();
+    r.s.waitUntilIdle(); r.s.poll();
+    std::cout << "  " << edits << " edits, " << blocks.load() << " audio blocks, last tempo read " << lastBpm.load() << "\n";
+    check (blocks.load() > 10 && edits > 10, "both threads ran");
+    check (lastBpm.load() >= 150.0 && lastBpm.load() < 190.0, "the audio thread reads a tempo the message thread set");
+    r.s.selectSlot (0); r.s.setBreakBpm (0, 133.0);
+    check (std::abs (r.s.selectedBpm() - 133.0) < 1e-9, "selectedBpm follows setBreakBpm");
+    r.s.selectSlot (5);
+    check (r.s.selectedBpm() == 0.0, "an empty break's tempo reads 0");
+}
+
 int main()
 {
     wavVariantTests();
@@ -983,6 +1033,7 @@ int main()
     quantiseTests();
     snapTests();
     auditTests();
+    concurrencyTests();
     std::cout << "\n" << (checks - failures) << " / " << checks << " checks passed" << std::endl;
     return failures == 0 ? 0 : 1;
 }
