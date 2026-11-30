@@ -936,6 +936,36 @@ static void conditionTests()
     }
 }
 
+// (Paula engineering audit PR-AUD-033 / PR-DSP-043) a full block keeps its releases; stutter repeats keep exact time
+static void auditTests()
+{
+    std::cout << "\n== audit: MIDI overflow, stutter timing\n";
+    {
+        MidiMsg list[8]; int n = 0; uint32_t dropped = 0;
+        for (int i = 0; i < 8; ++i) addMidiKeepingReleases (list, n, 8, MidiMsg::noteOn (36 + i, 100, i), dropped);
+        check (n == 8 && dropped == 0, "queue fills");
+        check (! addMidiKeepingReleases (list, n, 8, MidiMsg::noteOn (60, 100, 9), dropped) && dropped == 1, "a note-on into a full list is dropped");
+        check (addMidiKeepingReleases (list, n, 8, MidiMsg::noteOff (36, 10), dropped) && n == 8 && dropped == 2, "a note-off into a full list gets in");
+        check (list[7].isNoteOff() && list[7].data[1] == 36 && list[6].data[1] == 42, "...in place of the newest note-on, order kept");
+    }
+    {
+        // a 16-repeat stutter of a 1001-sample region at a rate that doesn't divide it: the voice should last
+        // region / rate output samples (it used to lose the overshoot at every repeat and run long)
+        auto smp = std::make_shared<SampleData>();
+        smp->channels = 1; smp->numSamples = 4000; smp->ch[0].assign (4000, 0.5f);
+        auto c = std::make_shared<SlotContent>(); c->buffer = smp;
+        SliceVoice v; v.prepare (44100.0);
+        SliceVoice::Start st; st.content = c; st.region = { 100, 1101 }; st.rate = 0.7; st.stutter = 16; st.fadeSamples = 1;
+        v.start (st);
+        std::vector<float> out (8000, 0.0f); float* o[1] = { out.data() };
+        int len = 0;
+        while (v.isActive() && len < 8000) { v.render (o, 1, len, 1); ++len; }
+        const double want = 1001.0 / 0.7;
+        std::cout << "  stutter 16 x 1001/16 at rate 0.7: " << len << " samples (exact " << want << ")\n";
+        check (std::abs (len - want) <= 2.0, "stutter repeats keep exact time (within 2 samples overall: rounding, and the block that ends it)");
+    }
+}
+
 int main()
 {
     wavVariantTests();
@@ -952,6 +982,7 @@ int main()
     rexTests();
     quantiseTests();
     snapTests();
+    auditTests();
     std::cout << "\n" << (checks - failures) << " / " << checks << " checks passed" << std::endl;
     return failures == 0 ? 0 : 1;
 }

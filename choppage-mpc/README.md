@@ -1,5 +1,7 @@
 # CHOPPAGE for MPC
 
+**0.17.3:** a block with more than 1024 MIDI messages keeps every note-off (a note-on gives way), so no pad or note is left hanging; STUTTER / ROLL repeats keep exact time.
+
 ![MAIN](../docs/mpc-main.png)
 
 CHOPPAGE as a plugin on standalone Akai MPCs (MPC OS 3.10.1 or later). The folder carries both builds: 32-bit (Gen 1) and 64-bit (Gen 2); the MPC picks the right one.

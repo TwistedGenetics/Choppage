@@ -62,13 +62,13 @@ public:
     {
         MidiMsg buf[kMaxMidi];
         int n = 0;
-        for (int i = 0; i < ctx.numMidiEvents && n < kMaxMidi; ++i)
+        for (int i = 0; i < ctx.numMidiEvents; ++i)
         {
             const mpc::MidiEvent& e = ctx.midi[i];
             MidiMsg m;
             m.offset = e.sampleOffset;
             m.data[0] = e.data[0]; m.data[1] = e.data[1]; m.data[2] = e.data[2];
-            buf[n++] = m;
+            addMidiKeepingReleases (buf, n, kMaxMidi, m, droppedMidi_);   // (full: releases still get in)
         }
         ChoppageMpcApp::Transport tr;
         tr.valid = ctx.transport.valid && ctx.transport.tempoValid;
@@ -107,6 +107,7 @@ public:
 
 private:
     static constexpr int kMaxMidi = 1024;
+    uint32_t droppedMidi_ = 0;
     std::unique_ptr<ChoppageMpcApp> app_;
 };
 
