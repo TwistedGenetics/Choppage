@@ -46,6 +46,7 @@ enum { kInTime, kSameSpot, kRestart };
 enum { kLatch, kHold, kOneShot };
 enum { kAll, kKicks, kSnares, kKickSnare, kHats };
 enum { kSameHit, kSamePlace };
+enum { kLast, kRoundAll, kRandom, kPadOne };  // ping-pong with: the pad played before, all in turn, any, or pad 1..8
 
 class Player {
  public:
@@ -54,13 +55,16 @@ class Player {
     float chance = 0.f;
     int hits = kAll, from = kSameHit;
     bool keepPitch = false;
+    double every = 0.0;  // ping-pong: beats each turn, 0 off
+    int with = kLast;
+    float odds = 1.f;
   } k;
   std::atomic<Break *> pad[kPads] = {};
   std::atomic<int> lastPad{0};
 
   void reset() {
     for (Head &h : h_) drop(h);
-    sounding_ = false; held_ = 0; clock_ = at_ = 0; offset_ = spot_ = 0; quiet_ = 1e9; wasSong_ = false; half_ = false; seen_ = nullptr;
+    sounding_ = false; held_ = 0; before_ = -1; shotEnd_ = -1; clock_ = at_ = 0; offset_ = spot_ = 0; quiet_ = 1e9; wasSong_ = false; half_ = false; seen_ = nullptr;
   }
 
   // Once a block. beat < 0: the song isn't playing.
@@ -71,9 +75,11 @@ class Player {
     if (song) {
       const double off = beat - clock_;
       if (!wasSong_ || std::fabs(off) > 0.06) {  // started, looped or moved: go there
+        const double was = clock_ + offset_;
         clock_ = beat;
         if (k.change != kInTime && sounding_) offset_ -= off;  // these don't follow the bar
         else { offset_ = 0.0; if (sounding_) listen(); }
+        if (shotEnd_ >= 0.0) shotEnd_ += clock_ + offset_ - was;
       } else {
         pull_ = 1.0 + std::max(-0.004, std::min(0.004, off / (bpm / 60.0 * 0.25)));  // drawn in over a quarter second
       }
@@ -115,15 +121,16 @@ class Player {
     else { offset_ = back_; if (sounding_) listen(); }
   }
   bool sounding() const { return sounding_; }
-  int current() const { return cur_; }
   bool busy() const { for (const Head &h : h_) if (h.b) return true; return sounding_; }
 
   void next(float &l, float &r) {
     l = r = 0.f;
     const double d = step_ * pull_;
     if (sounding_) {
-      Break *b = pad[cur_].load(std::memory_order_acquire);
-      if (!b) stop();
+      turns();
+      if (!pad[ear_].load(std::memory_order_acquire)) ear_ = cur_;
+      Break *b = pad[ear_].load(std::memory_order_acquire);
+      if (!b || (shotEnd_ >= 0.0 && clock_ + offset_ >= shotEnd_ - 1e-9)) stop();
       else {
         if (b != seen_) listen();  // another WAV on this pad
         double at = loopAt(b);
@@ -164,17 +171,44 @@ class Player {
       else if (wasSong_) offset_ = 0.0;
       else if (quiet_ > 8.0) offset_ = -clock_;  // a fresh start: from the top
     }
-    cur_ = p;
+    if (p != cur_ && started_) before_ = cur_;
+    cur_ = ear_ = p;
+    started_ = true;
     sounding_ = true;
     half_ = false;
-    shotLeft_ = -1;
-    if (k.pads == kOneShot) { const double left = b->beats() - loopAt(b); shotLeft_ = left < 1.0 ? 2 : 1; }  // to its end; a last scrap goes round again
+    every_ = k.every;
+    turn_ = first_ = turnNow();  // the pad you hit has the first turn
+    shotEnd_ = -1.0;
+    if (k.pads == kOneShot) { const double left = b->beats() - loopAt(b); shotEnd_ = clock_ + offset_ + left + (left < 1.0 ? b->beats() : 0.0); }  // to its end; a last scrap goes round again
     listen();
+  }
+
+  // Ping-pong: turns of equal length on the beat; the pad you hit has the even ones.
+  long long turnNow() const { return every_ > 0.0 ? (long long)std::floor((clock_ + offset_) / every_ + 1e-7) : 0; }
+  void turns() {
+    if (k.every != every_) { every_ = k.every; turn_ = first_ = turnNow(); hear(cur_); return; }
+    if (every_ <= 0.0) return;
+    const long long t = turnNow();
+    if (t == turn_) return;
+    turn_ = t;
+    hear(whose(t - first_));
+  }
+  void hear(int p) { if (p != ear_) { ear_ = p; listen(); } }
+  int whose(long long n) {
+    int o[kPads], c = 0;  // the loaded pads, from the one you hit
+    for (int i = 0; i < kPads; ++i) { const int p = (cur_ + i) % kPads; if (pad[p].load(std::memory_order_acquire)) o[c++] = p; }
+    if (c < 2 || o[0] != cur_) return cur_;
+    int p = cur_;
+    if (k.with == kRoundAll) p = o[((n % c) + c) % c];
+    else if (k.with == kRandom) { do p = o[std::min(c - 1, (int)(random() * c))]; while (p == ear_); }
+    else if (n & 1) p = k.with >= kPadOne ? k.with - kPadOne : (before_ >= 0 && before_ != cur_ ? before_ : o[1]);
+    if (!pad[p].load(std::memory_order_acquire)) return cur_;
+    return p != cur_ && random() >= k.odds ? cur_ : p;
   }
 
   // What is heard from here on is the current break, wherever it has got to.
   void listen() {
-    Break *b = pad[cur_].load(std::memory_order_acquire);
+    Break *b = pad[ear_].load(std::memory_order_acquire);
     seen_ = b;
     swapped_ = false;
     if (!b) return;
@@ -193,7 +227,6 @@ class Player {
 
   // The current break reached its next hit.
   void hit(Break *b, double at, bool wrapped) {
-    if (wrapped && shotLeft_ > 0 && --shotLeft_ == 0) { stop(); return; }
     const int c = b->cutAt(at * srcPerBeat(b) + 1e-6);
     cutTo_ = b->cutEnd(c);
     if (k.chance > 0.f && wanted(b->badge[(size_t)c]) && random() < k.chance && swap(b, c, at)) { swapped_ = true; return; }
@@ -208,7 +241,7 @@ class Player {
   bool swap(Break *b, int c, double at) {
     Break *o[kPads];
     int n = 0;
-    for (int i = 0; i < kPads; ++i) if (i != cur_) if (Break *x = pad[i].load(std::memory_order_acquire)) o[n++] = x;
+    for (int i = 0; i < kPads; ++i) if (i != ear_) if (Break *x = pad[i].load(std::memory_order_acquire)) o[n++] = x;
     if (!n) return false;
     Break *x = o[std::min(n - 1, (int)(random() * n))];
     if (k.from == kSameHit) {
@@ -242,7 +275,11 @@ class Player {
   double clock_ = 0, offset_ = 0, spot_ = 0, back_ = 0, step_ = 0, pull_ = 1, quiet_ = 1e9;
   double at_ = 0, cutTo_ = 0;  // where the current break is (beats into its loop), and its next hit (source samples)
   Break *seen_ = nullptr;
-  int cur_ = 0, stack_[kPads] = {}, held_ = 0, shotLeft_ = -1;
+  int cur_ = 0, stack_[kPads] = {}, held_ = 0;
+  int ear_ = 0, before_ = -1;  // heard now (ping-pong: not always cur_), and the pad played before cur_
+  double every_ = 0, shotEnd_ = -1;
+  long long turn_ = 0, first_ = 0;
+  bool started_ = false;
   bool sounding_ = false, wasSong_ = false, swapped_ = false, half_ = false, keep_ = false;
   uint32_t rng_ = 0x9E3779B9u;
 };

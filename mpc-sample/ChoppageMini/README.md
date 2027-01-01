@@ -12,6 +12,8 @@ Eight breaks on pads 1-8 that stay in time with each other. They all share one r
 | 4 CHANCE | Chance | Hits: ALL, KICKS, SNARES, K + S, HATS | Swap: SAME HIT, SAME SPOT |
 | 5 SOUND | Sampler: CLEAN, S950, SP-1200, MPC60, S1000, LO-FI | Filter: LOW, OFF, HIGH | Fit: REPITCH, KEEP |
 | 6 FX | Stutter | Roll | Akaize |
+| 7 PING-PONG | Every: OFF, 1/8, 1/4, 1/2, 1 BAR, 2 BARS | With: LAST, ALL, RANDOM, PAD 1-8 | Odds |
+| 8 KITS | Slot 1-32 | Action: LOAD, -, SAVE | Name |
 
 - **Switch**: IN TIME keeps every break running silently on the song's bar, also through gaps. SAME SPOT waits where the last break stopped. RESTART starts from the top. With the song stopped, a pad after two bars of silence starts from the top.
 - **Pads**: LATCH plays until the same pad again or another. HOLD plays while held; let go with another still held and it goes back to that one. ONE SHOT plays to the break's end.
@@ -20,6 +22,8 @@ Eight breaks on pads 1-8 that stay in time with each other. They all share one r
 - **Fill**: turn to FILL 8 and leave it there for a moment. Eight breaks in a row from the folder go on the pads, starting with the chosen one.
 - **Bars**: AUTO works it out from the length, and a tempo in the file's name helps. If a break runs at double or half speed, set it by hand.
 - **Chance**: how often a hit comes from one of the other breaks. SAME HIT swaps a kick for a kick and a snare for a snare. SAME SPOT takes whatever the other break has there.
+- **PING-PONG** swaps breaks by itself, on the beat: the pad you hit has the first turn, then the other. With LAST that is the pad you played before it, ALL goes round every loaded pad, RANDOM picks any. Odds: how often the swap happens.
+- **KITS** keep all eight breaks (where they are on the card) and every setting, in 32 slots in the plugin's `data` folder. Pick a Slot, turn Action to LOAD or SAVE and leave it there until it says LOADED or SAVED; go back to "-" before the next one. A break that has gone says MISSING, the rest still load. Keep `data` when you update.
 - **Fit**: REPITCH speeds the whole break to the song, pitch and all. KEEP plays each hit at its own pitch, on time.
 - A project remembers the WAVs by where they are on the card. Breaks are levelled to the same peak.
 
@@ -34,6 +38,8 @@ Save your project first.
 - [ ] Your own breaks run at the right speed (if not: Bars).
 - [ ] **CHANCE** at 30 %: now and then a hit from another break, in time.
 - [ ] Pads 9-16, and letting go comes back in time.
+- [ ] **PING-PONG**: play pad 2, then pad 1, Every 1/2: they take turns in time.
+- [ ] **KITS**: save one, change some breaks, load it back. Is it still there after restarting SXL?
 - [ ] Save the project, restart SXL, open it: the same breaks on the same pads.
 
 ## CPU

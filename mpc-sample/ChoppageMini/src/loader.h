@@ -26,6 +26,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace mini {
 
@@ -73,6 +74,53 @@ class RestButton {
   std::chrono::steady_clock::time_point since_;
 };
 
+struct Kit {
+  std::string name, pads;                             // pads: as a project stores them
+  std::vector<std::pair<std::string, float>> values;  // parameter id, plain value
+};
+constexpr int kKits = 32;
+constexpr const char *kKitHead = "Choppage Mini kit 1", *kPadsHead = "Choppage Mini 1";
+inline std::string kitPath(const std::string &folder, int i) { return folder + "/Kit " + std::to_string(i + 1) + ".kit"; }
+inline bool readKit(const std::string &p, Kit &k) {
+  FILE *in = std::fopen(p.c_str(), "rb");
+  if (!in) return false;
+  std::string all, l;
+  char b[4096];
+  for (size_t n; all.size() < 200000 && (n = std::fread(b, 1, sizeof(b), in)) > 0;) all.append(b, n);
+  std::fclose(in);
+  size_t at = 0;
+  auto line = [&] { const size_t e = all.find('\n', at); if (e == std::string::npos) return false; l = all.substr(at, e - at); at = e + 1; return true; };
+  if (!line() || l != kKitHead) return false;
+  k.pads = std::string(kPadsHead) + "\n";
+  int pads = 0;
+  while (line()) {
+    if (l == "end") return !k.name.empty() && pads == kPads;
+    const size_t eq = l.find('=');
+    if (eq == std::string::npos) continue;
+    const std::string n = l.substr(0, eq), v = l.substr(eq + 1);
+    if (n == "name") { for (unsigned char c : v) k.name += c >= 32 && c < 127 ? (char)c : '?'; }
+    else if (n == "pad") { k.pads += v + "\n"; ++pads; }
+    else { char *e = nullptr; const float x = std::strtof(v.c_str(), &e); if (e != v.c_str() && std::isfinite(x)) k.values.push_back({n, x}); }
+  }
+  return false;  // cut short
+}
+// Whole file first, then swapped in: a power cut leaves the old one.
+inline bool writeKit(const std::string &p, const Kit &k) {
+  const std::string tmp = p + ".tmp";
+  FILE *o = std::fopen(tmp.c_str(), "wb");
+  if (!o) return false;
+  std::fprintf(o, "%s\nname=%s\n", kKitHead, k.name.c_str());
+  for (size_t a = k.pads.find('\n') + 1, e; (e = k.pads.find('\n', a)) != std::string::npos; a = e + 1) std::fprintf(o, "pad=%s\n", k.pads.substr(a, e - a).c_str());
+  for (const auto &v : k.values) std::fprintf(o, "%s=%.9g\n", v.first.c_str(), (double)v.second);
+  std::fputs("end\n", o);
+  bool ok = std::fflush(o) == 0 && !std::ferror(o);
+  fsync(fileno(o));
+  ok = std::fclose(o) == 0 && ok;
+  if (ok) ok = std::rename(tmp.c_str(), p.c_str()) == 0;
+  if (!ok) std::remove(tmp.c_str());
+  return ok;
+}
+
 // A knob with n choices, as the framework counts them.
 inline int step(float v, int n) { return std::max(0, std::min(n - 1, (int)std::lround(v * (float)(n - 1)))); }
 inline float knobAt(int i, int n) { return (float)i / (float)(n - 1); }
@@ -80,8 +128,8 @@ inline float knobAt(int i, int n) { return (float)i / (float)(n - 1); }
 class Loader {
  public:
   enum { kPadKnob, kBarsKnob, kFillKnob, kPlaceKnob, kFolderKnob, kBreakKnob, kKnobs };
-  Loader(Player &p, std::function<float(int)> knob, std::function<void(int, float)> move)
-      : player_(p), knob_(std::move(knob)), move_(std::move(move)) {}
+  Loader(Player &p, std::function<float(int)> knob, std::function<void(int, float)> move, std::function<void()> also)
+      : player_(p), knob_(std::move(knob)), move_(std::move(move)), also_(std::move(also)) {}
   ~Loader() { stop(); }
 
   void begin() { findCard(); thread_ = std::thread([this] { run(); }); }
@@ -117,9 +165,23 @@ class Loader {
   std::string saved() {
     std::lock_guard<std::mutex> g(m_);
     if (!want_.empty()) return want_;
-    std::string s = "Choppage Mini 1\n";
+    std::string s = std::string(kPadsHead) + "\n";
     for (const Pad &p : pads_) s += std::to_string(p.choice) + " " + relative(p.path) + "\n";
     return s;
+  }
+  void redraw() { changed_ = true; }
+  // For also(), on the loader's own thread:
+  std::string dataFolder() const { return dirOf(own_); }
+  std::string firstName() {
+    std::lock_guard<std::mutex> g(m_);
+    for (const Pad &p : pads_) if (!p.path.empty()) { const std::string f = leaf(p.path); return shortName(f.substr(0, f.size() - 4)); }
+    return "Empty kit";
+  }
+  void openKit(const std::string &pads, const std::function<void()> &settings) {
+    pending_.clear();
+    open(pads, settings);
+    due_ = true;
+    showAt_ = std::chrono::steady_clock::now();
   }
   void restore(const std::string &s) { std::lock_guard<std::mutex> g(m_); want_ = s; }
 
@@ -233,13 +295,19 @@ class Loader {
 
 
   // Put a WAV on a pad (or work out one that is there again).
-  void put(int i, const std::string &path, int choice) {
-    std::unique_ptr<Break> b(path.empty() ? nullptr : new Break);
-    std::string bad;
-    if (b) bad = read(path, choice, *b);
-    { std::lock_guard<std::mutex> g(m_); pads_[i] = {path, bad, choice, b && bad.empty() ? b->bars : 0}; }
-    if (!bad.empty()) b.reset();
-    if (Break *old = player_.pad[i].exchange(b.release(), std::memory_order_acq_rel)) {
+  void put(int i, const std::string &path, int choice) { Ready r = prepare(path, choice); publish(i, r); }
+  struct Ready { Pad pad; std::unique_ptr<Break> b; };
+  static Ready prepare(const std::string &path, int choice) {
+    Ready r{{path, "", choice, 0}, std::unique_ptr<Break>(path.empty() ? nullptr : new Break)};
+    if (!r.b) return r;
+    r.pad.note = read(path, choice, *r.b);
+    if (r.pad.note.empty()) r.pad.bars = r.b->bars;
+    else r.b.reset();
+    return r;
+  }
+  void publish(int i, Ready &r) {
+    { std::lock_guard<std::mutex> g(m_); pads_[i] = r.pad; }
+    if (Break *old = player_.pad[i].exchange(r.b.release(), std::memory_order_acq_rel)) {
       old->retiredAt = blocks_.load(std::memory_order_acquire);
       retired_.push_back(old);
     }
@@ -279,16 +347,21 @@ class Loader {
     if (stored[0] != '/') return own_ + "/" + stored;
     return !card_.empty() && stored.compare(0, card_.size() + 1, card_ + "/") != 0 ? card_ + stored : stored;
   }
-  void open(const std::string &all) {  // a project
+  // A project or a kit: everything is made ready first, then changes at once.
+  void open(const std::string &all, const std::function<void()> &settings = nullptr) {
     std::vector<std::string> l;
     size_t a = 0;
     for (size_t e; (e = all.find('\n', a)) != std::string::npos; a = e + 1) l.push_back(all.substr(a, e - a));
-    if (l.size() < 1 + kPads || l[0] != "Choppage Mini 1") return;
+    if (l.size() < 1 + kPads || l[0] != kPadsHead) return;
+    Ready r[kPads];
     for (int i = 0; i < kPads && !quit_; ++i) {
       const std::string &x = l[(size_t)i + 1];
       const int c = x.empty() ? 0 : std::max(0, std::min(4, x[0] - '0'));
-      put(i, x.size() > 2 ? full(x.substr(2)) : "", c);
+      r[i] = prepare(x.size() > 2 ? full(x.substr(2)) : "", c);
     }
+    if (quit_) return;
+    if (settings) settings();
+    for (int i = 0; i < kPads; ++i) publish(i, r[i]);
   }
 
   // Turn the knobs to what the chosen pad holds. The card is only read again for another folder.
@@ -406,6 +479,7 @@ class Loader {
       const float fk = knob_(kFillKnob);
       if (button_.poll(fk >= 0.5f, fk, 0) == 1) fill();
       if (filled_ && fk < 0.5f) { filled_ = false; changed_ = true; }
+      also_();  // the kits
       sweep();
       if (++idle >= 200) { idle = 0; refresh(); }
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -431,6 +505,7 @@ class Loader {
   Player &player_;
   std::function<float(int)> knob_;
   std::function<void(int, float)> move_;
+  std::function<void()> also_;
   std::string own_, card_;
 
   std::mutex m_;  // what the screen and project saving read

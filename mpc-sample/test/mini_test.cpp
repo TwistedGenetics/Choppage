@@ -223,7 +223,7 @@ int main(int argc, char **argv) {
   if (!card.empty()) { std::vector<std::string> f;
     for (int i = 0; i < 2; ++i) { Buf t((size_t)(SR * 8 * 60. / 174) * 2); for (size_t k = 0; k < t.size() / 2; ++k) t[2 * k] = t[2 * k + 1] = .5f * sinf(6.2831853f * (i ? 97 : 130) * k / SR + i); f.push_back(own + (i ? "/0 Tone B.wav" : "/0 Tone A.wav")); writeWav(f.back(), t); }
     std::vector<Ev> sw; for (int i = 0; i < 40; ++i) sw.push_back({i * .0937, 0x90, P1 + i % 2, 100});
-    struct { const char *n; Setup f; double tick; bool loop; } c[] = {{"switching", nullptr, 0, false}, {"switching, KEEP", [](Synth &s) { s.pick("Fit", "KEEP"); }, 0, false}, {"RESTART", [](Synth &s) { s.pick("Switch", "RESTART"); }, 0, false}, {"song in 1/96 steps", nullptr, 1 / 96., false}, {"song loops", nullptr, 0, true}, {"Chance", [](Synth &s) { s.set("Chance", 1); }, 0, false}};
+    struct { const char *n; Setup f; double tick; bool loop; } c[] = {{"switching", nullptr, 0, false}, {"switching, KEEP", [](Synth &s) { s.pick("Fit", "KEEP"); }, 0, false}, {"RESTART", [](Synth &s) { s.pick("Switch", "RESTART"); }, 0, false}, {"song in 1/96 steps", nullptr, 1 / 96., false}, {"song loops", nullptr, 0, true}, {"Chance", [](Synth &s) { s.set("Chance", 1); }, 0, false}, {"ping-pong 1/8", [](Synth &s) { s.pick("Every", "1/8"); }, 0, false}};
     for (auto &x : c) { Mini m; if (x.f) x.f(m); g_tick = x.tick; const Buf o = m.run(3.8, sw, 128, [&](float) { if (x.loop && g_beat >= 1.7) g_beat -= 1.7; }); const float d = db(clickPeak(o, .05f, 3.8f) / peak(o)); printf("   %-20s %6.1f\n", x.n, d); CHECK(d < -38, "%s clicks: %.1f", x.n, d); }
     for (auto &p : f) remove(p.c_str()); }
 
@@ -247,12 +247,36 @@ int main(int argc, char **argv) {
     rename((card + "/gone").c_str(), (card + "/Samples/Kit/Deep/Only One.wav").c_str());
     { std::vector<char> bad = pj; for (size_t i = 40; i < bad.size(); ++i) bad[i] = (char)(i * 37); Mini m; load(m, bad); CHECK(finite(m.run(.5, {{0, 0x90, P1, 100}})), "a damaged project"); } }
 
+  printf("6b) Ping-pong\n");
+  for (const char *fit : {"REPITCH", "KEEP"}) { Setup f = [&](Synth &s) { s.pick("Fit", fit); }; std::vector<Buf> a; for (int p = 0; p < 4; ++p) a.push_back(solo(p, 6, true, f));
+    auto order = [&](const char *every, const char *with, float odds, double turn, std::vector<Ev> ev, double from) { const Buf o = play(6, ev, true, [&](Synth &s) { f(s); s.pick("Every", every); s.pick("With", with); s.set("Odds", odds); });
+      std::string r; for (double t = from; t + turn < 5.9; t += turn) { char c = '?'; for (int p = 0; p < 4; ++p) if (apart(a[p], o, t + G, t + turn - .001) < -90) c = (char)('1' + p); r += c; } return r; };
+    const double B = 60. / 174; auto same = [&](const std::string &got, const std::string &unit, const char *n) { std::string w; while (w.size() < got.size()) w += unit; w.resize(got.size()); printf("   %s %-8s %s\n", fit, n, got.c_str()); CHECK(got == w, "%s %s: %s", fit, n, got.c_str()); };
+    same(order("1/4", "LAST", 1, B, {{0, 0x90, P1 + 2, 100}, {B * .5, 0x90, P1, 100}}, B), "31", "LAST"); same(order("1/2", "PAD 4", 1, 2 * B, {{0, 0x90, P1, 100}}, 0), "14", "PAD 4"); same(order("1/8", "ALL", 1, B / 2, {{0, 0x90, P1 + 1, 100}}, 0), "2341", "ALL");
+    same(order("1/4", "LAST", 0, B, {{0, 0x90, P1, 100}}, 0), "1", "Odds 0"); same(order("1/4", "PAD 7", 1, B, {{0, 0x90, P1, 100}}, 0), "1", "empty"); const std::string r = order("1/4", "RANDOM", 1, B, {{0, 0x90, P1, 100}}, 0); printf("   %s RANDOM   %s\n", fit, r.c_str()); CHECK(r.find('?') == std::string::npos, "RANDOM %s", r.c_str()); for (size_t i = 1; i < r.size(); ++i) CHECK(r[i] != r[i - 1], "RANDOM repeats: %s", r.c_str()); }
+  { const double bar = 4 * 60. / 174; Mini m; m.pick("Pads", "ONE SHOT"); m.pick("Every", "1/4"); const Buf o = m.run(5, {{0, 0x90, P1, 100}}); CHECK(peak(o, 2 * bar - .4, 2 * bar) > .02f && peak(o, 2 * bar + .01, 5) == 0.f, "ONE SHOT with ping-pong"); }
+
+  printf("6c) Kits\n");
+  if (!card.empty()) {
+    auto t = [](Synth &s, const char *n) { return s.text(s.par(n)); };
+    auto hit = [](Synth &s, int p) { s.run(.05, {{0, 0x90, P1 + p, 100}}); s.settle(); };
+    auto act = [](Synth &s, const char *w) { s.pick("Action", "-"); s.settle(60); s.pick("Action", w); s.settle(1500); };
+    Buf was; const std::string file = own + "/../Kit 5.kit";
+    { Mini m; m.pick("Every", "1/2"); m.set("Chance", .25f); m.pick("Switch", "RESTART"); m.pick("Pad", "4"); m.settle(); m.pick("Bars", "1"); m.settle(600); m.set("Slot", 4 / 31.f); m.settle(60); CHECK(t(m, "Slot") == "5 Empty", "slot: %s", t(m, "Slot").c_str()); act(m, "LOAD"); CHECK(t(m, "Action") == "EMPTY" && t(m, "Every") == "1/2", "an empty slot: %s", t(m, "Action").c_str());
+      act(m, "SAVE"); CHECK(t(m, "Action") == "SAVED" && t(m, "Slot") == "5 Demo A 170", "save: %s %s", t(m, "Action").c_str(), t(m, "Slot").c_str()); }
+    { Mini m; CHECK(m.find("Place", "Samples") && m.find("Folder", "Kit"), "Kit folder"); m.pick("Fill", "FILL 8"); m.settle(1800); m.set("Pad", 0); hit(m, 7); CHECK(t(m, "Break") == "Kit 18", "filled: %s", t(m, "Break").c_str()); hit(m, 7); m.set("Slot", 4 / 31.f); m.settle(60); m.pick("Action", "LOAD"); m.run(.1); CHECK(t(m, "Every") == "OFF", "loaded at a touch"); m.settle(1800);
+      CHECK(t(m, "Action") == "LOADED" && t(m, "Every") == "1/2" && t(m, "Chance") == "25%" && t(m, "Switch") == "RESTART", "load: %s %s %s", t(m, "Action").c_str(), t(m, "Every").c_str(), t(m, "Chance").c_str()); CHECK(t(m, "Break") == "EMPTY", "pad 8 after the kit: %s", t(m, "Break").c_str()); m.pick("Pad", "4"); m.settle(); CHECK(t(m, "Bars") == "1" && t(m, "Break") == "Demo D 136", "pad 4 after the kit: %s %s", t(m, "Bars").c_str(), t(m, "Break").c_str());
+      m.pick("Every", "OFF"); m.settle(1200); CHECK(t(m, "Every") == "OFF", "loaded twice"); }
+    { Mini m; m.run(.05, {{0, 0x90, P1, 100}}); m.set("Slot", 4 / 31.f); m.pick("Action", "LOAD"); Buf o; for (int i = 0; i < (int)(180 * g_slow); ++i) { usleep(10000); const Buf x = m.run(.01); CHECK(finite(x) && peak(x) <= .971f, "a kit while playing"); o = x; } CHECK(t(m, "Action") == "LOADED", "while playing: %s", t(m, "Action").c_str()); CHECK(peak(m.run(1)) > .1f, "it plays on"); }
+    { FILE *f = fopen(file.c_str(), "wb"); fputs("Choppage Mini kit 1\nname=Half", f); fclose(f); Mini m; m.set("Slot", 4 / 31.f); act(m, "LOAD"); CHECK(t(m, "Action") == "EMPTY" && peak(m.run(.5, {{0, 0x90, P1, 100}})) > .1f, "a cut short kit: %s", t(m, "Action").c_str()); }
+    remove(file.c_str()); }
+
   printf("7) Anything goes\n");
   for (int r = 0; r < 12; ++r) { Mini m(r % 3 != 0); g_rng = (uint32_t)r + 5; for (int s = 0; s < 40; ++s) { std::vector<Ev> ev; for (int i = 0; i < 12; ++i) ev.push_back({i * .01, ri(3) ? 0x90 : 0x80, P1 + ri(16), ri(128)});
-      for (int i = 0; i < 3; ++i) { const int p = ri(m.e->numParams); if (p < 6 || p > 8 || !ri(4)) m.e->setParameter(m.e, p, ri(101) / 100.f); } if (!ri(8)) g_beat = ri(64) / 3.; if (!ri(6)) g_play = !g_play; g_time.tempo = 60 + ri(200); const int bl[] = {1, 16, 77, 128, 512};
+      for (int i = 0; i < 3; ++i) { const int p = ri(m.e->numParams); if (p != m.par("Action") && (p < 6 || p > 8 || !ri(4))) m.e->setParameter(m.e, p, ri(101) / 100.f); } if (!ri(8)) g_beat = ri(64) / 3.; if (!ri(6)) g_play = !g_play; g_time.tempo = 60 + ri(200); const int bl[] = {1, 16, 77, 128, 512};
       const Buf o = m.run(.15, ev, bl[ri(5)]); CHECK(finite(o) && peak(o) <= .971f, "round %d: %.2f", r, peak(o)); } m.settle(200); }
   g_time.tempo = 174;
-  { Mini m; for (int p = 0; p < m.e->numParams; ++p) for (int i = 0; i <= 50; ++i) { m.e->setParameter(m.e, p, i / 50.f); const std::string x = m.text(p); CHECK(!x.empty() && x.size() <= 11, "%s: %s", m.name(p).c_str(), x.c_str()); } }
+  { Mini m; for (int p = 0; p < m.e->numParams; ++p) for (int i = 0; i <= 50; ++i) { m.e->setParameter(m.e, p, i / 50.f); const std::string x = m.text(p); CHECK(!x.empty() && x.size() <= (m.name(p) == "Slot" ? 14u : 11u), "%s: %s", m.name(p).c_str(), x.c_str()); } }
   { Mini m; m.set("Chance", .5f); m.pick("Sampler", "S950"); m.set("Filter", .3f); std::vector<Ev> ev; for (int i = 0; i < 200; ++i) ev.push_back({i * .05, 0x90, P1 + i % 4, 100}); ev.push_back({9.99, 0x90, P1 + 13, 100}); const auto t = std::chrono::steady_clock::now(); m.run(10, ev); const double c = std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count() * 10; printf("8) CPU, switching 20 times a second: %.2f %% of real time on this machine\n", c); CHECK(c < 15, "CPU"); }
   printf("\n%d checks passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
