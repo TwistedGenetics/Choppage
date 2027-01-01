@@ -75,6 +75,7 @@ class Player {
     if (song) {
       const double off = beat - clock_;
       if (!wasSong_ || std::fabs(off) > 0.06) {  // started, looped or moved: go there
+        jumped_ = true;
         const double was = clock_ + offset_;
         clock_ = beat;
         if (k.change != kInTime && sounding_) offset_ -= off;  // these don't follow the bar
@@ -90,21 +91,31 @@ class Player {
     (void)frames;
   }
 
-  void press(int p) {
+  // What came of it: 0-7 that break is heard, 8 silence, -1 nothing changed.
+  int press(int p) {
     Break *b = pad[p].load(std::memory_order_acquire);
     lastPad.store(p, std::memory_order_relaxed);
-    if (!b) return;
-    if (k.pads == kLatch && sounding_ && p == cur_) { stop(); return; }
+    if (!b) return -1;
+    if (k.pads == kLatch && sounding_ && p == cur_) { stop(); return 8; }
     if (held_ < kPads) { for (int i = 0; i < held_; ++i) if (stack_[i] == p) { for (int j = i; j + 1 < held_; ++j) stack_[j] = stack_[j + 1]; --held_; break; } stack_[held_++] = p; }
     change(p);
+    return p;
   }
-  void release(int p) {
+  int release(int p) {
     for (int i = 0; i < held_; ++i) if (stack_[i] == p) { for (int j = i; j + 1 < held_; ++j) stack_[j] = stack_[j + 1]; --held_; break; }
-    if (k.pads != kHold || !sounding_ || p != cur_) return;
+    if (k.pads != kHold || !sounding_ || p != cur_) return -1;
     while (held_ > 0 && !pad[stack_[held_ - 1]].load()) --held_;
-    if (held_ > 0) change(stack_[held_ - 1]);  // still holding another: back to it
-    else stop();
+    if (held_ > 0) { change(stack_[held_ - 1]); return cur_; }  // still holding another: back to it
+    stop();
+    return 8;
   }
+  void play(int p) { change(p); }
+  void letGo() { held_ = 0; }
+  bool loaded(int p) const { return pad[p].load(std::memory_order_acquire) != nullptr; }
+  int chosen() const { return cur_; }
+  double clock() const { return clock_; }
+  double beat() const { return step_ * pull_; }  // that the next sample takes
+  bool takeJump() { const bool j = jumped_; jumped_ = false; return j; }
   void stop() {
     if (!sounding_) return;
     spot_ = clock_ + offset_;
@@ -279,7 +290,7 @@ class Player {
   int ear_ = 0, before_ = -1;  // heard now (ping-pong: not always cur_), and the pad played before cur_
   double every_ = 0, shotEnd_ = -1;
   long long turn_ = 0, first_ = 0;
-  bool started_ = false;
+  bool started_ = false, jumped_ = false;
   bool sounding_ = false, wasSong_ = false, swapped_ = false, half_ = false, keep_ = false;
   uint32_t rng_ = 0x9E3779B9u;
 };

@@ -75,7 +75,8 @@ class RestButton {
 };
 
 struct Kit {
-  std::string name, pads;                             // pads: as a project stores them
+  std::string name, pads;  // pads: as a project stores them
+  std::string moves;       // what the pads did, if anything
   std::vector<std::pair<std::string, float>> values;  // parameter id, plain value
 };
 constexpr int kKits = 32;
@@ -99,6 +100,7 @@ inline bool readKit(const std::string &p, Kit &k) {
     if (eq == std::string::npos) continue;
     const std::string n = l.substr(0, eq), v = l.substr(eq + 1);
     if (n == "name") { for (unsigned char c : v) k.name += c >= 32 && c < 127 ? (char)c : '?'; }
+    else if (n == "take") k.moves = v;
     else if (n == "pad") { k.pads += v + "\n"; ++pads; }
     else { char *e = nullptr; const float x = std::strtof(v.c_str(), &e); if (e != v.c_str() && std::isfinite(x)) k.values.push_back({n, x}); }
   }
@@ -111,6 +113,7 @@ inline bool writeKit(const std::string &p, const Kit &k) {
   if (!o) return false;
   std::fprintf(o, "%s\nname=%s\n", kKitHead, k.name.c_str());
   for (size_t a = k.pads.find('\n') + 1, e; (e = k.pads.find('\n', a)) != std::string::npos; a = e + 1) std::fprintf(o, "pad=%s\n", k.pads.substr(a, e - a).c_str());
+  if (!k.moves.empty()) std::fprintf(o, "take=%s\n", k.moves.c_str());
   for (const auto &v : k.values) std::fprintf(o, "%s=%.9g\n", v.first.c_str(), (double)v.second);
   std::fputs("end\n", o);
   bool ok = std::fflush(o) == 0 && !std::ferror(o);

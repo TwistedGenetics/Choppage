@@ -151,7 +151,8 @@ static double apart(const Buf &a, const Buf &b, double t0, double t1) {  // dB: 
 }
 static const int P1 = 36;
 // a fresh plugin with the plain sound, the song at its start (or stopped)
-struct Mini : Synth { Mini(bool song = true) { pick("Sampler", "CLEAN"); g_play = false; run(.01); g_play = song; g_beat = 0; g_tick = 0; g_time.tempo = 174; } ~Mini() { g_play = false; } };
+static double g_bpm = 174;
+struct Mini : Synth { Mini(bool song = true) { pick("Sampler", "CLEAN"); g_play = false; run(.01); g_play = song; g_beat = 0; g_tick = 0; g_time.tempo = g_bpm; } ~Mini() { g_play = false; } };
 typedef std::function<void(Synth &)> Setup;
 static Buf solo(int p, double secs, bool song = true, Setup f = nullptr) { Mini m(song); if (f) f(m); return m.run(secs, {{0, 0x90, P1 + p, 100}}); }
 static Buf play(double secs, std::vector<Ev> ev, bool song = true, Setup f = nullptr) { Mini m(song); if (f) f(m); return m.run(secs, ev); }
@@ -273,6 +274,30 @@ int main(int argc, char **argv) {
     { FILE *f = fopen(file.c_str(), "wb"); fputs("Choppage Mini kit 1\nname=Half", f); fclose(f); Mini m; m.set("Slot", 4 / 31.f); act(m, "LOAD"); CHECK(t(m, "Action") == "EMPTY" && peak(m.run(.5, {{0, 0x90, P1, 100}})) > .1f, "a cut short kit: %s", t(m, "Action").c_str()); }
     remove(file.c_str()); }
 
+  printf("6d) Moves\n");
+  g_bpm = 175;  // a beat is 15120 samples exactly
+  { const double B = 60. / 175; std::vector<Buf> a; for (int p = 0; p < 4; ++p) a.push_back(solo(p, 14));
+    auto who = [&](const Buf &o, double from, double to, double turn) { std::string r; for (double t = from; t + turn <= to + .001; t += turn) { char c = peak(o, t + G, t + turn - .002) < 1e-6f ? '-' : '?'; if (c == '?') for (int p = 0; p < 4; ++p) if (apart(a[p], o, t + G, t + turn - .002) < -85) c = (char)('1' + p); r += c; } return r; };
+    auto eq = [&](const std::string &g, const std::string &w, const char *n) { printf("   %-26s %s\n", n, g.c_str()); CHECK(g == w, "%s: %s, not %s", n, g.c_str(), w.c_str()); };
+    Setup L1 = [](Synth &s) { s.pick("Moves", "LISTEN"); s.pick("Length", "1 BAR"); };
+    eq(who(play(8, {{0, 0x90, P1, 100}, {B, 0x90, P1 + 1, 100}, {2 * B, 0x90, P1 + 2, 100}}, true, L1), 0, 16 * B, B), "1233123312331233", "a bar, looped");
+    eq(who(play(8, {{0, 0x90, P1, 100}, {B, 0x90, P1 + 1, 100}, {2 * B, 0x90, P1 + 1, 100}, {3 * B, 0x90, P1 + 3, 100}}, true, L1), 0, 16 * B, B), "12-412-412-412-4", "with a stop");
+    eq(who(play(9, {{0, 0x90, P1, 100}, {B, 0x90, P1 + 1, 100}, {10 * B, 0x90, P1 + 3, 100}, {12 * B, 0x90, P1 + 2, 100}}, true, L1), 0, 22 * B, B), "1222122212443344334433", "a new take over it");
+    eq(who(play(8, {{0, 0x90, P1, 100}, {.5 * B, 0x80, P1, 0}, {B, 0x90, P1 + 1, 100}, {2 * B, 0x90, P1 + 2, 100}, {3 * B, 0x80, P1 + 2, 0}}, true, [&](Synth &s) { L1(s); s.pick("Pads", "HOLD"); }), 0, 12 * B, B / 2), "1-2233221-2233221-223322", "HOLD, one left held");
+    eq(who(play(8, {{0, 0x90, P1, 100}, {B, 0x90, P1 + 1, 100}}, true, [](Synth &s) { s.pick("Length", "1 BAR"); }), 0, 12 * B, B), "122222222222", "OFF");
+    { Mini m; L1(m); m.run(6 * B, {{0, 0x90, P1, 100}, {B, 0x90, P1 + 1, 100}}); g_beat = 9; Buf o = m.run(3 * B); const Buf c = later(a[1], 9 * B), d = later(a[0], 12 * B); CHECK(apart(c, o, G, 3 * B - .01) < -60, "a jump in the song: %.0f", apart(c, o, G, 3 * B - .01));
+      g_play = false; CHECK(peak(m.run(1), .02, 1) < 1e-6f, "the song stopped"); g_play = true; g_beat = 0; o = m.run(3); eq(who(o, 0, 8 * B, B), "12221222", "stopped and started"); g_beat = 8; m.run(.01);
+      m.pick("Moves", "LOCK"); g_beat = 0; o = m.run(3, {{1.5 * B, 0x90, P1 + 3, 100}}); eq(who(o, 0, 8 * B, B / 2), "1124444411222222", "LOCK, a pad over it");
+      void *ch = nullptr; const VstIntPtr n = m.e->dispatcher(m.e, effGetChunk, 0, 0, &ch, 0); const std::vector<char> pj((char *)ch, (char *)ch + n); Mini q; g_play = false; q.e->dispatcher(q.e, effSetChunk, 0, n, (void *)pj.data(), 0); q.settle(1500); CHECK(q.text(q.par("Moves")) == "LOCK", "project: %s", q.text(q.par("Moves")).c_str()); g_play = true; g_beat = 0; eq(who(q.run(3), 0, 8 * B, B), "12221222", "from a project");
+      g_play = false; q.run(.1); const Buf f = q.run(3, {{.5, 0x90, P1 + 5, 100}}); CHECK(peak(f, 0, .5) < 1e-6f && peak(f, .5, 3) > .1f, "LOCK with the song stopped"); }
+    { Mini m; L1(m); m.run(5 * B, {{0, 0x90, P1, 100}, {B, 0x90, P1 + 1, 100}}); m.run(7 * B, {{0, 0x90, P1 + 2, 100}}); auto press = [&](const char *w) { g_play = false; m.pick("Clear", w); m.settle(900); const std::string r = m.text(m.par("Clear")); m.pick("Clear", "-"); m.settle(60); g_play = true; g_beat = 0; return r; };
+      CHECK(press("LAST") == "UNDONE", "says UNDONE"); eq(who(m.run(3), 0, 8 * B, B), "12221222", "Clear LAST"); press("LAST"); eq(who(m.run(3), 0, 8 * B, B), "33333333", "and again"); press("ALL"); eq(who(m.run(3), 0, 4 * B, B), "----", "Clear ALL"); CHECK(m.text(m.par("Moves")) == "LISTEN", "after ALL: %s", m.text(m.par("Moves")).c_str()); }
+    { const Buf o = play(14, {{0, 0x90, P1, 100}, {B, 0x90, P1 + 8, 100}, {2 * B, 0x80, P1 + 8, 0}, {5 * B, 0x90, P1 + 12, 100}, {6 * B, 0x80, P1 + 12, 0}, {7.5 * B, 0x90, P1 + 10, 100}, {9 * B, 0x80, P1 + 10, 0}}, true, [&](Synth &s) { s.pick("Moves", "LISTEN"); s.pick("Length", "2 BARS"); });
+      const Buf one = later(o, 8 * B), two = later(o, 16 * B); printf("   effects, second and third time round: %.0f dB apart\n", apart(one, two, .02, 8 * B - .05)); CHECK(apart(one, two, .02, 8 * B - .05) < -40, "effects repeat"); CHECK(apart(a[0], o, 9 * B + .01, 10 * B - .01) > -25, "the stutter is in the loop"); CHECK(apart(a[0], o, 8 * B + .02, 9 * B - .01) < -60, "an effect hangs over the join"); }
+    { const Buf o = play(6, {{.3, 0x90, P1, 100}, {.3 + B, 0x90, P1 + 1, 100}}, false, L1); const Buf q = later(o, .3); CHECK(apart(later(q, 8 * B), q, 0, 1e9) > -200 && apart(solo(0, 1, false), q, .006, B - .01) < -60 && peak(o, 5, 6) > .1f, "the song stopped: free"); } }
+  if (!card.empty()) { const double B = 60. / 175; Mini m; m.pick("Moves", "LISTEN"); m.pick("Length", "1 BAR"); m.run(6 * B, {{0, 0x90, P1, 100}, {B, 0x90, P1 + 1, 100}}); g_play = false; m.set("Slot", 6 / 31.f); m.settle(60); m.pick("Action", "SAVE"); m.settle(1200); CHECK(m.text(m.par("Action")) == "SAVED", "save"); Mini q; q.pick("Pad", "2"); g_play = false; q.set("Slot", 6 / 31.f); q.settle(60); q.pick("Action", "LOAD"); q.settle(1800); CHECK(q.text(q.par("Action")) == "LOADED" && q.text(q.par("Moves")) == "LISTEN", "kit: %s", q.text(q.par("Moves")).c_str()); q.pick("Sampler", "CLEAN"); g_play = true; g_beat = 0; const Buf o = q.run(3); CHECK(apart(solo(0, 3), o, G, B - .002) < -80 && apart(solo(1, 3), o, B + G, 4 * B - .002) < -80, "a kit keeps the take"); remove((own + "/../Kit 7.kit").c_str()); }
+
+  g_bpm = 174;
   printf("7) Anything goes\n");
   for (int r = 0; r < 12; ++r) { Mini m(r % 3 != 0); g_rng = (uint32_t)r + 5; for (int s = 0; s < 40; ++s) { std::vector<Ev> ev; for (int i = 0; i < 12; ++i) ev.push_back({i * .01, ri(3) ? 0x90 : 0x80, P1 + ri(16), ri(128)});
       for (int i = 0; i < 3; ++i) { const int p = ri(m.e->numParams); if (p != m.par("Action") && (p < 6 || p > 8 || !ri(4))) m.e->setParameter(m.e, p, ri(101) / 100.f); } if (!ri(8)) g_beat = ri(64) / 3.; if (!ri(6)) g_play = !g_play; g_time.tempo = 60 + ri(200); const int bl[] = {1, 16, 77, 128, 512};

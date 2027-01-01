@@ -1,6 +1,7 @@
 // Choppage Mini for the Akai MPC Sample (MPC SXL). Copyright (c) 2026-2027 TwistedGenetics.
 // Eight breaks on pads 1-8, always in time with each other; Choppage's eight effects on pads 9-16.
 #include "loader.h"
+#include "moves.h"
 
 #include "choppage/PerfFx.h"
 #include "choppage/SoundChain.h"
@@ -18,6 +19,7 @@ enum {
   kStutter, kRoll, kAkaize,        // FX
   kEvery, kWith, kOdds,            // PING-PONG (v0.2.0)
   kSlot, kAction, kName,           // KITS
+  kMoves, kLength, kClearK,        // MOVES (v0.3.0)
   kNumParams
 };
 
@@ -35,7 +37,7 @@ class ChoppageMini : public Plugin {
     i.name = "Choppage Mini";
     i.vendor = "Twisted Genetics";
     i.uniqueId = MPC_FOURCC('T', 'G', 'c', 'm');
-    i.version = 201;
+    i.version = 300;
     i.isInstrument = true;
     i.numInputs = 0;
     i.numOutputs = 2;
@@ -68,6 +70,9 @@ class ChoppageMini : public Plugin {
     addParam(intParam("slot", "Slot", 1, mini::kKits, 1));
     addParam(choiceParam("action", "Action", {"LOAD", "-", "SAVE"}, 1));
     addParam(choiceParam("name", "Name", {"AUTO", "Amens", "Thinks", "Classics", "Jungle", "Rollers", "Dark", "Hard", "Chopped", "Ragga", "Live", "Tune 1", "Tune 2", "Tune 3", "Tune 4"}, 0));
+    addParam(choiceParam("moves", "Moves", {"OFF", "LISTEN", "LOCK"}, 0));
+    addParam(choiceParam("length", "Length", {"1 BAR", "2 BARS", "4 BARS", "8 BARS"}, 1));
+    addParam(choiceParam("clear", "Clear", {"LAST", "-", "ALL"}, 1));
     if (numParams() != kNumParams) mpc::log("ChoppageMini: parameter count mismatch");
     fx_.prepare(mini::kRate, kChunk);
     sound_.prepare(mini::kRate, kChunk);
@@ -76,14 +81,25 @@ class ChoppageMini : public Plugin {
   ~ChoppageMini() override { loader_.stop(); }
 
   void reset() override {
+    moves_.reset();
     player_.reset();
     fx_.reset();
     sound_.reset();
-    held_.fill(false);
     idle_ = 0;
   }
-  void saveExtraState(std::vector<uint8_t> &out) override { const std::string s = loader_.saved(); out.assign(s.begin(), s.end()); }
-  void loadExtraState(const uint8_t *d, size_t n) override { opened_ = true; loader_.restore(std::string((const char *)d, n)); }
+  void saveExtraState(std::vector<uint8_t> &out) override {
+    const std::string s = loader_.saved() + "moves=" + moves_.text() + "\n";
+    out.assign(s.begin(), s.end());
+  }
+  void loadExtraState(const uint8_t *d, size_t n) override {
+    std::string s((const char *)d, n);
+    const size_t at = s.find("\nmoves=");
+    std::string m;
+    if (at != std::string::npos) { m = s.substr(at + 7); m = m.substr(0, m.find('\n')); s.resize(at + 1); }
+    opened_ = true;
+    moves_.set(m);
+    loader_.restore(s);
+  }
 
   void process(ProcessContext &ctx) override {
     loader_.tick();
@@ -101,6 +117,12 @@ class ChoppageMini : public Plugin {
     player_.k.with = getInt(kWith);
     player_.k.odds = get(kOdds) * 0.01f;
     player_.block(bpm_, song ? std::max(0.0, ctx.transport.ppqPos) : -1.0, ctx.numFrames);
+    static const int bars[] = {1, 2, 4, 8};
+    moves_.mode = getInt(kMoves);
+    moves_.bars = bars[getInt(kLength)];
+    moves_.block(song);
+    const int look = moves_.say * 100 + moves_.bar + (moves_.has ? 50 : 0);
+    if (look != look_) { look_ = look; requestDisplayUpdate(); }
 
     bc::PerfFx::Settings f;
     static const int div[] = {8, 16, 32, 64};
@@ -124,17 +146,18 @@ class ChoppageMini : public Plugin {
       float l[kChunk], r[kChunk];
       for (int i = 0; i < n; ++i) {
         while (ev < ctx.numMidiEvents && ctx.midi[ev].sampleOffset <= pos + i) midi(ctx.midi[ev++]);
+        moves_.tick(player_.beat());
         player_.next(l[i], r[i]);
       }
       bool any = player_.busy();
-      for (bool h : held_) any = any || h;
+      for (bool h : moves_.fx) any = any || h;
       for (int p = 0; p < bc::kFxPads; ++p) any = any || fx_.isAudible(p);
       idle_ = any ? 0 : std::min(idle_ + n, 1 << 20);
       if (idle_ < 8820) {
         const double beat = (song ? std::max(0.0, ctx.transport.ppqPos) : free_) + pos * bpm_ / 60.0 / mini::kRate;
         f.samplesSinceGrid = (beat * 4.0 - std::floor(beat * 4.0)) * f.samplesPerBeat / 4.0;
-        fx_.process(l, r, n, held_, f);
-        s.dropHeld = held_[bc::PerfFx::s950Drop];
+        fx_.process(l, r, n, moves_.fx, f);
+        s.dropHeld = moves_.fx[bc::PerfFx::s950Drop];
         sound_.process(l, r, n, s);
       }
       for (int i = 0; i < n; ++i) {
@@ -160,6 +183,17 @@ class ChoppageMini : public Plugin {
       case kPad: out = n ? std::to_string(n) : "HIT " + std::to_string(player_.lastPad.load() + 1); return true;
       case kBars: out = ld.barsText(clamp(n, 0, 4)); return true;
       case kFill: out = n == 0 ? "-" : (ld.filled() ? "FILLED" : "FILL 8"); return true;
+      case kMoves:
+        if (n == mini::kOff || getInt(kMoves) != n) return false;
+        if (moves_.say == mini::Moves::kRecording) { std::snprintf(b, sizeof(b), "REC %d", moves_.bar + 1); break; }
+        if (n == mini::kLock) { out = moves_.has ? "LOCK" : "NO TAKE"; return true; }
+        out = moves_.say == mini::Moves::kLooping ? "LOOPING" : "LISTEN";
+        return true;
+      case kClearK: {
+        const int s = sayClear_;
+        if (s && n != 1 && getInt(kClearK) == n) { out = n == 0 ? "UNDONE" : "CLEARED"; return true; }
+        return false;
+      }
       case kSlot: {
         const int i = clamp(n, 1, mini::kKits) - 1;
         std::lock_guard<std::mutex> g(names_);
@@ -186,24 +220,24 @@ class ChoppageMini : public Plugin {
   // The 16 pads of every bank do the same: 1-8 breaks, 9-16 effects.
   void midi(const MidiEvent &m) {
     const int type = m.data[0] & 0xF0, note = m.data[1] & 127;
-    if (type == 0xB0 && (note == 120 || note == 123)) { player_.stop(); held_.fill(false); player_.halfTime(false); return; }
+    if (type == 0xB0 && (note == 120 || note == 123)) { moves_.allOff(); return; }
     if (type != 0x90 && type != 0x80) return;
     const bool on = type == 0x90 && (m.data[2] & 127) > 0;
-    const int p = (note - 36 + 128) % 16;
-    if (p < 8) { if (on) player_.press(p); else player_.release(p); return; }
-    held_[(size_t)p - 8] = on;
-    if (p - 8 == bc::PerfFx::halfTime) player_.halfTime(on);
+    moves_.pad((note - 36 + 128) % 16, on);
   }
 
   // ---- kits: eight breaks and every setting. On the loader's thread ----
-  static bool inKit(int i) { return i < kPad || (i > kBreak && i < kSlot); }
+  static bool inKit(int i) { return i < kPad || (i > kBreak && i < kSlot) || i == kMoves || i == kLength; }
   void kits() {
     const std::string dir = loader_.dataFolder();
     if (--namesIn_ < 0) {  // now and then: another Choppage Mini may have saved one
       namesIn_ = 200;
       for (int i = 0; i < mini::kKits; ++i) { mini::Kit k; const bool ok = mini::readKit(mini::kitPath(dir, i), k); nameSlot(i, ok ? k.name : ""); }
     }
-    if (opened_.exchange(false)) { button_.forget(); say_ = 0; }
+    if (opened_.exchange(false)) { button_.forget(); clear_.forget(); say_ = 0; }
+    const int cz = getInt(kClearK), cf = clear_.poll(cz, getNormalised(kClearK), 1);
+    if (cf >= 0) { moves_.cmd = cf == 0 ? mini::Moves::kUndo : mini::Moves::kClear; sayClear_ = 1; loader_.redraw(); }
+    if (cz == 1 && sayClear_) { sayClear_ = 0; loader_.redraw(); }
     const int slot = getInt(kSlot) - 1, zone = getInt(kAction);
     if (slot != slotSeen_) { slotSeen_ = slot; tell(0); }
     if (say_ && zone != say_ >> 4) tell(0);
@@ -219,12 +253,14 @@ class ChoppageMini : public Plugin {
           for (const auto &x : k.values) if (x.first == param(i).id) v = x.second;
           set(i, v);
         }
+        moves_.set(k.moves);
       });
       tell(1 | zone << 4);
     } else {
       const int n = getInt(kName);
       k.name = n ? param(kName).choices[(size_t)n] : loader_.firstName();
       k.pads = loader_.saved();
+      k.moves = moves_.text();
       for (int i = 0; i < numParams(); ++i) if (inKit(i)) k.values.push_back({param(i).id, get(i)});
       const bool ok = mini::writeKit(mini::kitPath(dir, slot), k);
       if (ok) nameSlot(slot, k.name);
@@ -237,7 +273,8 @@ class ChoppageMini : public Plugin {
     if (name_[(size_t)i] != n) { name_[(size_t)i] = n; loader_.redraw(); }
   }
 
-  mini::RestButton button_;
+  mini::RestButton button_, clear_;
+  std::atomic<int> sayClear_{0};
   int slotSeen_ = -1, namesIn_ = 0;
   std::atomic<int> say_{0};  // 1 done, 2 empty, 3 failed; and the choice it is about << 4
   std::atomic<bool> opened_{false};
@@ -247,7 +284,8 @@ class ChoppageMini : public Plugin {
   mini::Player player_;
   bc::PerfFx fx_;
   bc::SoundChain sound_;
-  std::array<bool, bc::kFxPads> held_{};
+  mini::Moves moves_{player_};
+  int look_ = 0;
   double bpm_ = 120, free_ = 0;
   int idle_ = 0;
   bool high_ = false;
