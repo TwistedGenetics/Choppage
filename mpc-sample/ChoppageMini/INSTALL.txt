@@ -1,0 +1,22 @@
+CHOPPAGE MINI for the Akai MPC Sample  (test release, for MPC SXL)
+Twisted Genetics
+
+You need MPC SXL (mpcsxl.com) on your microSD card. Akai's own firmware takes effect plugins only.
+
+INSTALL
+1. Put the microSD card in your computer (or use SD Card Access on the MPC).
+2. Copy the folder "Twisted Genetics - VST - Choppage Mini"
+   into  SXL/VST2 Plugins  on the card. plugin.json must end up at:
+       SXL/VST2 Plugins/Twisted Genetics - VST - Choppage Mini/plugin.json
+3. Put your own breaks (WAV) in the data/Breaks folder inside it. Keep README.txt there.
+4. Eject the card safely, start SXL, and choose Choppage Mini in the instrument selector of a track.
+Hold CHOP and press B1 to switch between the drawn screen and the plain list of controls.
+
+PADS
+1-8 play the breaks. 9-16 are effects while held:
+STUTTER, ROLL, REVERSE, TAPE STOP, HALF TIME, AKAIZE, FILTER DIVE, S950 DROP.
+
+UPDATE: move your data folder somewhere safe, replace the plugin's folder, put data back.
+REMOVE: delete the folder.
+
+Save your project before trying it: a plugin that crashes can take SXL down with it.

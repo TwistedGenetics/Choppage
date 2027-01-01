@@ -1,0 +1,187 @@
+// Choppage Mini for the Akai MPC Sample (MPC SXL). Copyright (c) 2026-2027 TwistedGenetics.
+// Eight breaks on pads 1-8, always in time with each other; Choppage's eight effects on pads 9-16.
+#include "loader.h"
+
+#include "choppage/PerfFx.h"
+#include "choppage/SoundChain.h"
+
+using namespace mpc;
+
+namespace {
+
+enum {
+  kSwitch, kPads_, kVolume,        // PLAY
+  kPad, kBars, kFill,              // PADS
+  kPlace, kFolder, kBreak,         // LOAD
+  kChance, kHits, kFrom,           // CHANCE
+  kSampler, kFilterK, kFit,        // SOUND
+  kStutter, kRoll, kAkaize,        // FX
+  kNumParams
+};
+
+float limit(float x) {
+  const float a = std::fabs(x);
+  if (a <= 0.8f) return x;
+  const float s = 0.8f + 0.17f * std::tanh((a - 0.8f) * (1.f / 0.17f));
+  return x < 0.f ? -s : s;
+}
+
+class ChoppageMini : public Plugin {
+ public:
+  static PluginInfo makeInfo() {
+    PluginInfo i;
+    i.name = "Choppage Mini";
+    i.vendor = "Twisted Genetics";
+    i.uniqueId = MPC_FOURCC('T', 'G', 'c', 'm');
+    i.version = 100;
+    i.isInstrument = true;
+    i.numInputs = 0;
+    i.numOutputs = 2;
+    return i;
+  }
+  ChoppageMini()
+      : Plugin(makeInfo()), loader_(player_, [this](int k) { return getNormalised(kPad + k); }, [this](int k, float v) { setNormalised(kPad + k, v); }) {
+    addParam(choiceParam("switch", "Switch", {"IN TIME", "SAME SPOT", "RESTART"}, mini::kInTime));
+    addParam(choiceParam("pads", "Pads", {"LATCH", "HOLD", "ONE SHOT"}, mini::kLatch));
+    addParam(floatParam("volume", "Volume", 0, 100, 75, "", 0));
+    addParam(intParam("pad", "Pad", 0, 8, 0));
+    addParam(choiceParam("bars", "Bars", {"AUTO", "1", "2", "4", "8"}, 0));
+    addParam(choiceParam("fill", "Fill", {"-", "FILL 8"}, 0));
+    // Positions in lists that change with the card: a project stores the files' paths instead.
+    addParam(floatParam("place", "Place", 0, 1, 0, "", 4));
+    addParam(floatParam("folder", "Folder", 0, 1, 0, "", 4));
+    addParam(floatParam("wav", "Break", 0, 1, 0, "", 4));
+    addParam(floatParam("chance", "Chance", 0, 100, 0, "", 0));
+    addParam(choiceParam("hits", "Hits", {"ALL", "KICKS", "SNARES", "K + S", "HATS"}, 0));
+    addParam(choiceParam("from", "Swap", {"SAME HIT", "SAME SPOT"}, 0));
+    addParam(choiceParam("sampler", "Sampler", {"CLEAN", "S950", "SP-1200", "MPC60", "S1000", "LO-FI"}, 1));
+    addParam(floatParam("filter", "Filter", -100, 100, 0, "", 0));
+    addParam(choiceParam("fit", "Fit", {"REPITCH", "KEEP"}, 0));
+    addParam(choiceParam("stutter", "Stutter", {"1/8", "1/16", "1/32", "1/64"}, 1));
+    addParam(choiceParam("roll", "Roll", {"1/8", "1/16", "1/32", "1/64"}, 2));
+    addParam(choiceParam("akaize", "Akaize", {"1.5x", "2x", "3x", "4x"}, 1));
+    if (numParams() != kNumParams) mpc::log("ChoppageMini: parameter count mismatch");
+    fx_.prepare(mini::kRate, kChunk);
+    sound_.prepare(mini::kRate, kChunk);
+    loader_.begin();
+  }
+  ~ChoppageMini() override { loader_.stop(); }
+
+  void reset() override {
+    player_.reset();
+    fx_.reset();
+    sound_.reset();
+    held_.fill(false);
+    idle_ = 0;
+  }
+  void saveExtraState(std::vector<uint8_t> &out) override { const std::string s = loader_.saved(); out.assign(s.begin(), s.end()); }
+  void loadExtraState(const uint8_t *d, size_t n) override { loader_.restore(std::string((const char *)d, n)); }
+
+  void process(ProcessContext &ctx) override {
+    loader_.tick();
+    if (loader_.takeChanged()) requestDisplayUpdate();
+    if (ctx.transport.valid && ctx.transport.tempoValid && ctx.transport.bpm > 20) bpm_ = ctx.transport.bpm;
+    const bool song = ctx.transport.valid && ctx.transport.playing && ctx.transport.ppqValid;
+    player_.k.change = getInt(kSwitch);
+    player_.k.pads = getInt(kPads_);
+    player_.k.chance = get(kChance) * 0.01f;
+    player_.k.hits = getInt(kHits);
+    player_.k.from = getInt(kFrom);
+    player_.k.keepPitch = getInt(kFit) == 1;
+    player_.block(bpm_, song ? std::max(0.0, ctx.transport.ppqPos) : -1.0, ctx.numFrames);
+
+    bc::PerfFx::Settings f;
+    static const int div[] = {8, 16, 32, 64};
+    static const double ak[] = {1.5, 2.0, 3.0, 4.0};
+    f.samplesPerBeat = mini::kRate * 60.0 / bpm_;
+    f.stutterDiv = div[getInt(kStutter)];
+    f.rollDiv = div[getInt(kRoll)];
+    f.akRatio = ak[getInt(kAkaize)];
+    bc::SoundChain::Settings s;
+    s.character = getInt(kSampler);
+    const float x = get(kFilterK) * 0.01f;  // left: low-pass, right: high-pass
+    s.highPass = x > 0.005f || (high_ && x > -0.005f);
+    high_ = s.highPass;
+    s.filter = s.highPass ? std::max(0.f, x) * 0.85f : 1.f - std::max(0.f, -x) * 0.75f;
+    const float vol = get(kVolume) * 0.01f;
+    s.volumeDb = vol < 0.005f ? -100.f : 20.f * std::log10(vol * vol * 1.6f);
+
+    int ev = 0;
+    for (int pos = 0; pos < ctx.numFrames; pos += kChunk) {
+      const int n = std::min(kChunk, ctx.numFrames - pos);
+      float l[kChunk], r[kChunk];
+      for (int i = 0; i < n; ++i) {
+        while (ev < ctx.numMidiEvents && ctx.midi[ev].sampleOffset <= pos + i) midi(ctx.midi[ev++]);
+        player_.next(l[i], r[i]);
+      }
+      bool any = player_.busy();
+      for (bool h : held_) any = any || h;
+      for (int p = 0; p < bc::kFxPads; ++p) any = any || fx_.isAudible(p);
+      idle_ = any ? 0 : std::min(idle_ + n, 1 << 20);
+      if (idle_ < 8820) {
+        const double beat = (song ? std::max(0.0, ctx.transport.ppqPos) : free_) + pos * bpm_ / 60.0 / mini::kRate;
+        f.samplesSinceGrid = (beat * 4.0 - std::floor(beat * 4.0)) * f.samplesPerBeat / 4.0;
+        fx_.process(l, r, n, held_, f);
+        s.dropHeld = held_[bc::PerfFx::s950Drop];
+        sound_.process(l, r, n, s);
+      }
+      for (int i = 0; i < n; ++i) {
+        const float a = limit(l[i]), b = limit(r[i]);
+        ctx.outputs[0][pos + i] = std::fabs(a) < 1e-15f ? 0.f : a;
+        ctx.outputs[1][pos + i] = std::fabs(b) < 1e-15f ? 0.f : b;
+      }
+    }
+    while (ev < ctx.numMidiEvents) midi(ctx.midi[ev++]);
+    free_ += ctx.numFrames * bpm_ / 60.0 / mini::kRate;
+  }
+
+  bool formatValue(int index, float v, std::string &out) override {
+    char b[24];
+    const int n = (int)std::lround(v);
+    mini::Loader &ld = loader_;
+    switch (index) {
+      case kVolume: case kChance: std::snprintf(b, sizeof(b), "%d%%", n); break;
+      case kFilterK:
+        if (n == 0) { out = "OFF"; return true; }
+        std::snprintf(b, sizeof(b), n < 0 ? "LOW %d" : "HIGH %d", std::abs(n));
+        break;
+      case kPad: out = n ? std::to_string(n) : "HIT " + std::to_string(player_.lastPad.load() + 1); return true;
+      case kBars: out = ld.barsText(clamp(n, 0, 4)); return true;
+      case kFill: out = n == 0 ? "-" : (ld.filled() ? "FILLED" : "FILL 8"); return true;
+      case kPlace: out = ld.placeText(); return true;
+      case kFolder: out = ld.folderText(); return true;
+      case kBreak: out = ld.breakText(); return true;
+      default: return false;
+    }
+    out = b;
+    return true;
+  }
+
+ private:
+  static constexpr int kChunk = 64;
+
+  // The 16 pads of every bank do the same: 1-8 breaks, 9-16 effects.
+  void midi(const MidiEvent &m) {
+    const int type = m.data[0] & 0xF0, note = m.data[1] & 127;
+    if (type == 0xB0 && (note == 120 || note == 123)) { player_.stop(); held_.fill(false); player_.halfTime(false); return; }
+    if (type != 0x90 && type != 0x80) return;
+    const bool on = type == 0x90 && (m.data[2] & 127) > 0;
+    const int p = (note - 36 + 128) % 16;
+    if (p < 8) { if (on) player_.press(p); else player_.release(p); return; }
+    held_[(size_t)p - 8] = on;
+    if (p - 8 == bc::PerfFx::halfTime) player_.halfTime(on);
+  }
+
+  mini::Player player_;
+  bc::PerfFx fx_;
+  bc::SoundChain sound_;
+  std::array<bool, bc::kFxPads> held_{};
+  double bpm_ = 120, free_ = 0;
+  int idle_ = 0;
+  bool high_ = false;
+  mini::Loader loader_;  // last: its thread stops before anything it uses goes
+};
+
+}  // namespace
+
+MPC_PLUGIN_ENTRY(ChoppageMini)

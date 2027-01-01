@@ -1,0 +1,14 @@
+{
+  "name": "Choppage Mini",
+  "manufacturer": "Twisted Genetics",
+  "version": "0.1.0",
+  "format": "vst2",
+  "kind": "instrument",
+  "uid": "TGcm",
+  "category": "Synth",
+  "numInputs": 0,
+  "numOutputs": 2,
+  "file32": "VST/choppage-mini-arm32.so",
+  "file64": "VST/choppage-mini-arm64.so",
+  "description": "Eight breaks that stay in time with each other: switch between them mid-hit, with Choppage's pad effects."
+}
