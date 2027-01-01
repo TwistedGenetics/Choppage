@@ -256,6 +256,8 @@ int main(int argc, char **argv) {
     same(order("1/4", "LAST", 0, B, {{0, 0x90, P1, 100}}, 0), "1", "Odds 0"); same(order("1/4", "PAD 7", 1, B, {{0, 0x90, P1, 100}}, 0), "1", "empty"); const std::string r = order("1/4", "RANDOM", 1, B, {{0, 0x90, P1, 100}}, 0); printf("   %s RANDOM   %s\n", fit, r.c_str()); CHECK(r.find('?') == std::string::npos, "RANDOM %s", r.c_str()); for (size_t i = 1; i < r.size(); ++i) CHECK(r[i] != r[i - 1], "RANDOM repeats: %s", r.c_str()); }
   { const double bar = 4 * 60. / 174; Mini m; m.pick("Pads", "ONE SHOT"); m.pick("Every", "1/4"); const Buf o = m.run(5, {{0, 0x90, P1, 100}}); CHECK(peak(o, 2 * bar - .4, 2 * bar) > .02f && peak(o, 2 * bar + .01, 5) == 0.f, "ONE SHOT with ping-pong"); }
 
+  if (!card.empty()) { Mini m; m.run(.05, {{0, 0x90, P1, 100}}); m.settle(); const std::string d = card + "/RESAMPLES"; CHECK(system(("mkdir '" + d + "' && cp '" + own + "/Demo C 174.wav' '" + d + "/R01 Think 174.wav'").c_str()) == 0, "cp"); m.settle(3500); CHECK(m.text(m.par("Break")) == "Demo A 170" && m.text(m.par("Place")) == "MY BREAKS", "a new folder moved the knobs"); CHECK(m.find("Place", "RESAMPLES"), "a new folder isn't there"); m.set("Break", .9f); m.settle(600); m.set("Break", .2f); m.settle(600); CHECK(m.text(m.par("Break")) == "R01 Thi..74" && m.text(m.par("Bars")) == "AUTO 2", "resample: %s, %s", m.text(m.par("Break")).c_str(), m.text(m.par("Bars")).c_str()); CHECK(system(("rm -r '" + d + "'").c_str()) == 0, "rm"); }
+
   printf("6c) Kits\n");
   if (!card.empty()) {
     auto t = [](Synth &s, const char *n) { return s.text(s.par(n)); };

@@ -19,6 +19,7 @@ Eight breaks on pads 1-8 that stay in time with each other. They all share one r
 - **Pads**: LATCH plays until the same pad again or another. HOLD plays while held; let go with another still held and it goes back to that one. ONE SHOT plays to the break's end.
 - **Pads 9-16**, while held: STUTTER, ROLL, REVERSE, TAPE STOP, HALF TIME, AKAIZE, FILTER DIVE, S950 DROP. They are Choppage's.
 - **LOAD** shows and changes the pad chosen on page 2: the one you hit last, or a fixed one. Turning Place or Folder only looks; turning Break loads.
+- Stretch Sampler's recordings are in the RESAMPLES place, a few seconds after they are saved.
 - **Fill**: turn to FILL 8 and leave it there for a moment. Eight breaks in a row from the folder go on the pads, starting with the chosen one.
 - **Bars**: AUTO works it out from the length, and a tempo in the file's name helps. If a break runs at double or half speed, set it by hand.
 - **Chance**: how often a hit comes from one of the other breaks. SAME HIT swaps a kick for a kick and a snare for a snare. SAME SPOT takes whatever the other break has there.

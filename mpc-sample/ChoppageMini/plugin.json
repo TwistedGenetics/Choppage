@@ -1,7 +1,7 @@
 {
   "name": "Choppage Mini",
   "manufacturer": "Twisted Genetics",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "format": "vst2",
   "kind": "instrument",
   "uid": "TGcm",

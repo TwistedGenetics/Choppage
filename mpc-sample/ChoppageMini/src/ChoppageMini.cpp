@@ -35,7 +35,7 @@ class ChoppageMini : public Plugin {
     i.name = "Choppage Mini";
     i.vendor = "Twisted Genetics";
     i.uniqueId = MPC_FOURCC('T', 'G', 'c', 'm');
-    i.version = 200;
+    i.version = 201;
     i.isInstrument = true;
     i.numInputs = 0;
     i.numOutputs = 2;

@@ -487,8 +487,22 @@ class Loader {
   }
   bool hasWant() { std::lock_guard<std::mutex> g(m_); return !want_.empty(); }
 
+  // A folder made on the card since (RESAMPLES, say) turns up in Place.
+  void lookAgain() {
+    std::string at;
+    size_t was, n;
+    { std::lock_guard<std::mutex> g(m_); was = places_.size(); if (place_ < was) at = places_[place_].path; }
+    scanPlaces();
+    { std::lock_guard<std::mutex> g(m_);
+      n = places_.size();
+      if (n == was) return;
+      for (size_t i = 0; i < n; ++i) if (places_[i].path == at) place_ = i; }
+    setKnob(kPlaceKnob, middle(place_, n));
+    changed_ = true;
+  }
   void refresh() {  // files added on the card turn up by themselves
     if (!pending_.empty()) return;
+    lookAgain();
     size_t nf;
     { std::lock_guard<std::mutex> g(m_); nf = folders_.size(); }
     if (nf == 0) { scanPlaces(); scanFolders(); files_ = files(); sample_ = files_.size(); return; }
